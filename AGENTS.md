@@ -31,6 +31,21 @@ Preserve the style of the platform directory you edit. C and C++ examples use co
 
 No automated test suite is currently present. Validate changes on target hardware or an emulator where possible. Document the board, interface, baud rate or IIC address, and observed motor behavior in the pull request. For protocol updates, compare examples against `docs/UART-communication-protocol.md` and `docs/IIC-communication-protocol.md`.
 
+## Raspberry Pi Handoff
+
+Current hardware work is moving to a Raspberry Pi. Start by checking which interface the Pi sees:
+
+- USB UART: `ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null`
+- IIC bus: `i2cdetect -y 1` and look for address `0x26`
+
+Prefer USB UART first because Linux usually supports CH340 USB serial adapters without extra drivers. To move only M1 briefly, run:
+
+```bash
+python3 scripts/move_motor1_uart.py --port /dev/ttyUSB0 --speed 200 --duration 1
+```
+
+If using IIC instead, use address `0x26`, speed-control register `0x06`, and four big-endian int16 speeds where M1 is the first value.
+
 ## Commit & Pull Request Guidelines
 
 History currently contains only `Initial commit`, so use concise imperative commit messages such as `Fix ESP32 UART speed command` or `Document IIC address setup`. Pull requests should include a summary, affected platform paths, test/build evidence, linked issues, and screenshots or serial logs when useful.
