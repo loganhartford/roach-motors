@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move only motor M1 briefly over the UART protocol, then stop."""
+"""Move motor outputs briefly over the UART protocol, then stop."""
 
 import argparse
 import time
@@ -15,11 +15,16 @@ def send_command(port, baudrate, command):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Move M1 and leave M2-M4 stopped.")
+    parser = argparse.ArgumentParser(description="Move motor outputs briefly, then stop.")
     parser.add_argument("--port", default="/dev/ttyUSB0", help="Serial port for the motor board")
     parser.add_argument("--baudrate", type=int, default=115200)
-    parser.add_argument("--speed", type=int, default=200, help="M1 speed, -1000 to 1000")
+    parser.add_argument("--speed", type=int, default=200, help="Motor speed, -1000 to 1000")
     parser.add_argument("--duration", type=float, default=1.0, help="Seconds to run before stopping")
+    parser.add_argument(
+        "--all-motors",
+        action="store_true",
+        help="Apply the same speed to M1-M4 instead of only M1",
+    )
     parser.add_argument(
         "--mode",
         choices=("speed", "pwm"),
@@ -33,7 +38,8 @@ def main():
         parser.error(f"--speed must be between {-limit} and {limit} for {args.mode} mode")
 
     prefix = "pwm" if args.mode == "pwm" else "spd"
-    move = f"${prefix}:{args.speed},0,0,0#"
+    speeds = [args.speed] * 4 if args.all_motors else [args.speed, 0, 0, 0]
+    move = f"${prefix}:{','.join(str(speed) for speed in speeds)}#"
     stop = f"${prefix}:0,0,0,0#"
 
     with serial.Serial(port=args.port, baudrate=args.baudrate, timeout=1) as ser:
