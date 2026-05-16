@@ -3,6 +3,363 @@
 Roach motor-control notes and vendor examples for the Yahboom 4-channel encoder
 motor driver module.
 
+## Codex Chat Handoff
+
+There are two separate Codex chat threads for this robot:
+
+- Drive platform setup: the earlier chat that starts with "read Agents.md and
+  see if you can see the motoro controller". Use that chat for the Yahboom
+  motor controller, Roach drive base, PS4 tank drive, encoder calibration, and
+  `/dev/ttyUSB0` motor-board work.
+- Remote SO-101 arm setup: the later chat that starts with "We are setting up
+  this Raspberry Pi only as a remote SO-101 follower-arm controller". Use that
+  chat for the LeRobot SO-101 follower server on this Pi, the leader client on
+  another machine, calibration files, and TCP control on `robot1.local:5555`.
+
+Keep these workflows separate. The drive platform uses the Roach/Yahboom motor
+controller. The arm workflow uses LeRobot and the SO-101 follower connected to
+the Pi.
+
+## Remote SO-101 Arm Control Over LAN
+
+This Raspberry Pi can also run as a remote SO-101 follower-arm controller. In
+this mode the Pi does not run cameras, datasets, training, or policies. A
+separate leader machine reads a leader SO-101 arm and streams target joint
+positions to the Pi over TCP.
+
+```text
+Leader machine
+  - leader SO-101 arm connected by USB
+  - runs pi_leader_client.py
+  - reads leader joint positions
+  - streams actions over TCP to robot1.local:5555
+
+Raspberry Pi follower machine
+  - hostname: robot1.local
+  - user: robot
+  - follower SO-101 arm connected by USB
+  - runs /home/robot/robot/pi_follower_server.py
+  - receives actions and moves the follower
+```
+
+Only run one leader client and one follower server at a time. Multiple clients
+or servers can fight over the same serial device.
+
+### Files On This Pi
+
+The known-good runtime files live outside this repo in `/home/robot/robot/`:
+
+```text
+/home/robot/robot/pi_follower_server.py
+/home/robot/robot/pi_leader_client.py
+/home/robot/robot/pi_follower_server.log
+/home/robot/robot/calibrations/robots/so_follower/so_101_1.json
+```
+
+The follower server uses:
+
+```text
+calibration id:        so_101_1
+calibration directory: /home/robot/robot/calibrations/robots/so_follower
+TCP listen address:    0.0.0.0:5555
+follower USB port:     usually /dev/ttyACM0
+cameras:               none
+max_relative_target:   None
+```
+
+`max_relative_target=None` means the server does not clamp relative target
+changes. Keep the leader arm motions smooth and controlled.
+
+### Pi Follower Setup
+
+These steps are for `robot1.local`, logged in as user `robot`.
+
+1. Check Miniconda:
+
+   ```bash
+   test -x ~/miniconda3/bin/conda && ~/miniconda3/bin/conda --version
+   ```
+
+   If Miniconda is missing on this aarch64 Pi:
+
+   ```bash
+   mkdir -p ~/Downloads
+   curl -L -o ~/Downloads/Miniconda3-latest-Linux-aarch64.sh https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-aarch64.sh
+   bash ~/Downloads/Miniconda3-latest-Linux-aarch64.sh -b -p ~/miniconda3
+   ```
+
+2. Create or use the LeRobot environment:
+
+   ```bash
+   ~/miniconda3/bin/conda create -y -n lerobot python=3.10
+   ~/miniconda3/bin/conda run -n lerobot python -m pip install "lerobot[feetech]"
+   ```
+
+3. Make sure `robot` has serial access:
+
+   ```bash
+   id -nG robot
+   ```
+
+   The output must include `dialout`. If it does not:
+
+   ```bash
+   sudo usermod -aG dialout robot
+   ```
+
+   Then log out and back in, or reboot, before using the arm.
+
+4. Connect and power the follower arm. Check the serial ports:
+
+   ```bash
+   ls -l /dev/ttyACM* /dev/ttyUSB* /dev/serial/by-id/* 2>/dev/null
+   ```
+
+   The follower currently appears as `/dev/ttyACM0` on this Pi. If unsure, run
+   LeRobot's interactive port finder:
+
+   ```bash
+   ~/miniconda3/bin/conda run -n lerobot --no-capture-output lerobot-find-port
+   ```
+
+5. Confirm the follower calibration exists:
+
+   ```bash
+   test -f /home/robot/robot/calibrations/robots/so_follower/so_101_1.json
+   ```
+
+   If it is missing, create the directory:
+
+   ```bash
+   mkdir -p /home/robot/robot/calibrations/robots/so_follower
+   ```
+
+   Then copy the calibration file from the machine that has it. From a Mac or
+   Linux machine, for example:
+
+   ```bash
+   scp /path/to/so_101_1.json robot@robot1.local:/home/robot/robot/calibrations/robots/so_follower/so_101_1.json
+   ```
+
+6. Start the follower server:
+
+   ```bash
+   source /home/robot/miniconda3/etc/profile.d/conda.sh
+   conda activate lerobot
+   python -u /home/robot/robot/pi_follower_server.py --port /dev/ttyACM0
+   ```
+
+   To start it detached in the background:
+
+   ```bash
+   cd /home/robot/robot
+   : > /home/robot/robot/pi_follower_server.log
+   setsid -f bash -lc 'source /home/robot/miniconda3/etc/profile.d/conda.sh && conda activate lerobot && exec python -u /home/robot/robot/pi_follower_server.py --port /dev/ttyACM0 >> /home/robot/robot/pi_follower_server.log 2>&1'
+   ```
+
+7. Verify the server:
+
+   ```bash
+   pgrep -af /home/robot/robot/pi_follower_server.py
+   ss -ltnp | grep ':5555'
+   fuser -v /dev/ttyACM0
+   sed -n '1,120p' /home/robot/robot/pi_follower_server.log
+   ```
+
+   A healthy log includes:
+
+   ```text
+   Connected follower so_101_1 with max_relative_target=None
+   Listening on 0.0.0.0:5555
+   ```
+
+8. Ping the server without moving the arm:
+
+   ```bash
+   python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5555),timeout=5); s.sendall(b'{\"type\":\"ping\"}\n'); print(s.recv(4096).decode().strip()); s.close()"
+   ```
+
+   Expected response:
+
+   ```json
+   {"ok":true,"type":"pong"}
+   ```
+
+### Leader Machine Setup
+
+These steps are for the separate Linux machine that has the leader SO-101 arm
+connected by USB. The Pi follower server must already be running and reachable
+at `robot1.local:5555`.
+
+1. Install Miniconda if needed.
+
+   For x86_64 Linux:
+
+   ```bash
+   mkdir -p ~/miniconda3
+   wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O /tmp/miniconda.sh
+   bash /tmp/miniconda.sh -b -u -p ~/miniconda3
+   ~/miniconda3/bin/conda init bash
+   ```
+
+   Restart the terminal after `conda init`.
+
+2. Create the LeRobot environment:
+
+   ```bash
+   ~/miniconda3/bin/conda create -y -n lerobot python=3.10
+   ~/miniconda3/bin/conda run -n lerobot pip install "lerobot[feetech]"
+   ```
+
+3. Enable serial access:
+
+   ```bash
+   sudo usermod -aG dialout "$USER"
+   ```
+
+   Log out and back in, or reboot. Then verify:
+
+   ```bash
+   id -nG
+   ```
+
+   The output should include `dialout`.
+
+4. Connect the leader arm and find its USB port:
+
+   ```bash
+   ls -l /dev/ttyACM* /dev/serial/by-id/* 2>&1
+   ```
+
+   Usually the leader appears as `/dev/ttyACM0`. If multiple serial devices are
+   present, use LeRobot's interactive port finder:
+
+   ```bash
+   ~/miniconda3/bin/conda run -n lerobot --no-capture-output lerobot-find-port
+   ```
+
+5. Copy the leader calibration file.
+
+   Expected path:
+
+   ```text
+   ~/robot/calibrations/teleoperators/so_leader/so_101_teleop_1.json
+   ```
+
+   Create the directory if needed:
+
+   ```bash
+   mkdir -p ~/robot/calibrations/teleoperators/so_leader
+   ```
+
+   Copy `so_101_teleop_1.json` into that directory.
+
+6. Install the leader client script:
+
+   ```bash
+   mkdir -p ~/robot
+   ```
+
+   Copy `pi_leader_client.py` from this Pi or from another known-good machine
+   into:
+
+   ```text
+   ~/robot/pi_leader_client.py
+   ```
+
+   Verify syntax:
+
+   ```bash
+   ~/miniconda3/envs/lerobot/bin/python3 -m py_compile ~/robot/pi_leader_client.py
+   ```
+
+7. Verify the Pi is reachable:
+
+   ```bash
+   getent hosts robot1.local
+   ping -c 3 robot1.local
+   ```
+
+   Check the follower server port without moving the arm:
+
+   ```bash
+   ~/miniconda3/envs/lerobot/bin/python3 - <<'PY'
+   import json
+   import socket
+
+   host = "robot1.local"
+   port = 5555
+
+   s = socket.create_connection((host, port), timeout=3)
+   f = s.makefile("rw", encoding="utf-8", newline="\n")
+   f.write(json.dumps({"type": "ping"}) + "\n")
+   f.flush()
+   print(f.readline().strip())
+   s.close()
+   PY
+   ```
+
+   Expected response:
+
+   ```json
+   {"ok":true,"type":"pong"}
+   ```
+
+8. Dry-run the leader. This reads the leader arm but does not send commands to
+   the Pi:
+
+   ```bash
+   ~/miniconda3/bin/conda run -n lerobot --no-capture-output python3 -u ~/robot/pi_leader_client.py \
+     --leader-port=/dev/ttyACM0 \
+     --dry-run \
+     --fps=2
+   ```
+
+   Expected output should show leader joint positions. Stop with `Ctrl-C`.
+
+9. Run leader-to-Pi control:
+
+   Start with a conservative update rate:
+
+   ```bash
+   ~/miniconda3/bin/conda run -n lerobot --no-capture-output python3 -u ~/robot/pi_leader_client.py \
+     --leader-port=/dev/ttyACM0 \
+     --host=robot1.local \
+     --tcp-port=5555 \
+     --fps=10
+   ```
+
+   If stable, try 20 Hz:
+
+   ```bash
+   ~/miniconda3/bin/conda run -n lerobot --no-capture-output python3 -u ~/robot/pi_leader_client.py \
+     --leader-port=/dev/ttyACM0 \
+     --host=robot1.local \
+     --tcp-port=5555 \
+     --fps=20
+   ```
+
+   Stop with `Ctrl-C`.
+
+### Remote Arm Troubleshooting
+
+- `/dev/ttyACM0` does not exist on the leader machine: replug the leader arm and
+  check `ls -l /dev/ttyACM* /dev/serial/by-id/* 2>&1`.
+- Permission denied on a serial port: make sure the user is in `dialout` with
+  `id -nG`. If the user was just added, log out and back in, or reboot.
+- `robot1.local` does not resolve: confirm the Pi is on the same LAN and try its
+  IP address instead of `robot1.local`.
+- Port `5555` refuses connection: the Pi follower server is not running.
+  Restart it on the Pi.
+- Connection resets while streaming: restart the Pi follower server and try a
+  lower rate such as `--fps=10`.
+- Serial errors on the Pi such as `device disconnected or multiple access on
+  port`: make sure only one follower server is running with
+  `pgrep -af /home/robot/robot/pi_follower_server.py`, then stop duplicates and
+  restart the server.
+- Do not run camera, dataset, training, or policy commands for this workflow.
+  This setup is only remote follower-arm control.
+
 ## Current Interface
 
 Use the board's USB-C port from the Raspberry Pi. It enumerates as a CH340 USB

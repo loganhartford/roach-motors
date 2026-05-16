@@ -2,6 +2,7 @@
 """USB serial driver/CLI for the Yahboom 4-channel motor controller."""
 
 import argparse
+import sys
 import time
 
 import serial
@@ -244,6 +245,13 @@ def calibrate_ticks(board, motor, revs):
     print(f"Ticks per output revolution: {ticks_per_rev:.3f}")
 
 
+def try_coast(board, port):
+    try:
+        board.coast()
+    except (OSError, serial.SerialException) as exc:
+        print(f"Could not send coast command on {port}: {exc}", file=sys.stderr)
+
+
 def main():
     args = build_parser().parse_args()
     board = RoachMotorUsb(port=args.port, baudrate=args.baudrate)
@@ -251,13 +259,17 @@ def main():
         if args.command == "pwm":
             board.pwm(parse_motor_values(args))
             if args.duration > 0:
-                time.sleep(args.duration)
-                board.stop()
+                try:
+                    time.sleep(args.duration)
+                finally:
+                    try_coast(board, args.port)
         elif args.command == "speed":
             board.speed(parse_motor_values(args))
             if args.duration > 0:
-                time.sleep(args.duration)
-                board.stop()
+                try:
+                    time.sleep(args.duration)
+                finally:
+                    try_coast(board, args.port)
         elif args.command == "stop":
             board.stop()
         elif args.command == "coast":

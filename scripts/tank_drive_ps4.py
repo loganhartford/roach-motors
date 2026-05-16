@@ -2,8 +2,8 @@
 """Drive a two-track robot with a USB PS4 controller.
 
 Default mapping:
-  - Left stick Y drives M1.
-  - Right stick Y drives M3.
+  - Left stick Y drives M4.
+  - Right stick Y drives M2.
   - Press Cross/X to coast and exit.
 """
 
@@ -13,6 +13,8 @@ import select
 import struct
 import sys
 import time
+
+import serial
 
 from roach_motor_usb import DEFAULT_BAUDRATE, DEFAULT_PORT, RoachMotorUsb
 
@@ -75,14 +77,29 @@ def axis_to_pwm(raw, max_pwm, deadzone):
     return int(clamp(normalized * max_pwm, -max_pwm, max_pwm))
 
 
+def read_battery_voltage(board):
+    for frame in board.query("$read_vol#", wait=0.05):
+        frame = frame.strip()
+        start = frame.find("$Battery:")
+        if start == -1:
+            continue
+        frame = frame[start:]
+        end = frame.find("#")
+        if end == -1:
+            continue
+        return frame[len("$Battery:"):end]
+    return None
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(description="Tank-drive M1/M3 with a USB PS4 controller.")
+    parser = argparse.ArgumentParser(description="Tank-drive M2/M4 with a PS4 controller.")
     parser.add_argument("--controller", default="/dev/input/js0")
     parser.add_argument("--port", default=DEFAULT_PORT)
     parser.add_argument("--baudrate", type=int, default=DEFAULT_BAUDRATE)
-    parser.add_argument("--max-pwm", type=int, default=1200)
+    parser.add_argument("--max-pwm", type=int, default=3600)
     parser.add_argument("--deadzone", type=int, default=3500, help="Joystick axis deadzone")
     parser.add_argument("--rate-hz", type=float, default=25.0)
+    parser.add_argument("--voltage-interval", type=float, default=5.0, help="Seconds between battery voltage prints; use 0 to disable")
     parser.add_argument("--invert-left", action="store_true")
     parser.add_argument("--invert-right", action="store_true")
     return parser
@@ -90,13 +107,17 @@ def build_parser():
 
 def main():
     args = build_parser().parse_args()
-    js = Joystick(args.controller)
-    board = RoachMotorUsb(port=args.port, baudrate=args.baudrate)
+    js = None
+    board = None
     last_command = None
     period = 1.0 / args.rate_hz
+    next_voltage_time = time.monotonic()
 
-    print("Tank drive ready: left stick -> M1, right stick -> M3, Cross/X exits.")
     try:
+        js = Joystick(args.controller)
+        board = RoachMotorUsb(port=args.port, baudrate=args.baudrate)
+        print("Tank drive ready: left stick -> M4, right stick -> M2, Cross/X exits.")
+
         while True:
             js.read_events()
             if js.button(BUTTON_CROSS):
@@ -110,19 +131,41 @@ def main():
             if args.invert_right:
                 right = -right
 
-            command = (left, 0, right, 0)
+            command = (0, right, 0, left)
             if command != last_command:
-                board.pwm(command)
+                try:
+                    board.pwm(command)
+                except (OSError, serial.SerialException) as exc:
+                    print(f"Motor serial write failed on {args.port}: {exc}", file=sys.stderr)
+                    print("The motor controller USB serial link likely reset or disconnected.", file=sys.stderr)
+                    break
                 last_command = command
+
+            if args.voltage_interval > 0 and time.monotonic() >= next_voltage_time:
+                try:
+                    voltage = read_battery_voltage(board)
+                except (OSError, serial.SerialException) as exc:
+                    print(f"Motor serial read failed on {args.port}: {exc}", file=sys.stderr)
+                    print("The motor controller USB serial link likely reset or disconnected.", file=sys.stderr)
+                    break
+                if voltage is not None:
+                    print(f"Battery: {voltage}")
+                next_voltage_time = time.monotonic() + args.voltage_interval
 
             time.sleep(period)
     except KeyboardInterrupt:
         pass
     finally:
-        board.coast()
-        board.close()
-        js.close()
-        print("Coast command sent.")
+        if board is not None:
+            try:
+                board.coast()
+                print("Coast command sent.")
+            except (OSError, serial.SerialException) as exc:
+                print(f"Could not send coast command on {args.port}: {exc}", file=sys.stderr)
+            finally:
+                board.close()
+        if js is not None:
+            js.close()
 
 
 if __name__ == "__main__":
