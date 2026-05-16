@@ -50,11 +50,27 @@ python3 scripts/roach_motor_usb.py calibrate-ticks --motor 1 --revs 10
 
 ## PS4 Tank Drive
 
-A USB-connected DualShock 4 appears as `/dev/input/js0`:
+The DualShock 4 can connect via **USB** or **Bluetooth**. Either way it appears
+as `/dev/input/js0`:
 
 ```text
 Sony Computer Entertainment Wireless controller
 ```
+
+### Bluetooth pairing (first time)
+
+```bash
+bluetoothctl pairable on
+bluetoothctl scan on   # hold PS + Share on controller until light bar blinks rapidly
+bluetoothctl pair   98:B6:E9:7A:72:32
+bluetoothctl trust  98:B6:E9:7A:72:32
+bluetoothctl connect 98:B6:E9:7A:72:32
+```
+
+Once trusted the controller reconnects automatically on subsequent presses of the
+PS button.
+
+### Driving
 
 Use this script to drive a two-track robot with M1 as the left track and M3 as
 the right track:
@@ -66,7 +82,6 @@ python3 scripts/tank_drive_ps4.py
 Controls:
 
 ```text
-Hold L1 or R1    Deadman switch
 Left stick Y     M1 PWM
 Right stick Y    M3 PWM
 Cross/X          Coast and exit
@@ -85,12 +100,6 @@ If a track runs backwards, use:
 ```bash
 python3 scripts/tank_drive_ps4.py --invert-left
 python3 scripts/tank_drive_ps4.py --invert-right
-```
-
-For bench testing without holding L1/R1:
-
-```bash
-python3 scripts/tank_drive_ps4.py --no-deadman
 ```
 
 ## UART Protocol Notes
